@@ -29,12 +29,17 @@ Global LoRA rule:
 
 ### OpenAI API
 
-Compatibility API shaped like OpenAI image endpoints.
+Compatibility API shaped like OpenAI image and video endpoints.
 
 Current generation-related endpoints include:
 
 - `POST /v1/images/generations`
 - `POST /v1/images/edits`
+- `POST /v1/videos`
+- `GET /v1/videos`
+- `GET /v1/videos/{video_id}`
+- `GET /v1/videos/{video_id}/content`
+- `DELETE /v1/videos/{video_id}`
 - `GET /v1/models`
 
 ### Stable Diffusion WebUI API
@@ -512,6 +517,136 @@ Response fields:
 | `data[].object` | `string` | Currently fixed to `model` |
 | `data[].owned_by` | `string` | Currently fixed to `local` |
 
+#### `POST /v1/videos`
+
+Creates an async video job shaped like the OpenAI Videos API. It queues the same
+job as `POST /sdcpp/v1/vid_gen`, so it shares that queue, limits and
+`--completed-ttl-seconds`. The response is a video object (see below) with
+`status: "queued"`.
+
+The body may be JSON or `multipart/form-data`. The official OpenAI SDKs send
+multipart.
+
+Supported fields:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `prompt` | `string` | Required. May embed `<sd_cpp_extra_args>` |
+| `model` | `string` | Echoed back in the video object; does not select a model |
+| `seconds` | `string` or `number` | Target length. Default `4`. Converted to `video_frames = round(seconds * fps)` |
+| `size` | `string` | Format `WIDTHxHEIGHT`. Defaults to the server's width and height |
+| `input_reference` | `file`, `string` or `object` | First frame (`init_image`). Multipart file upload, a base64 string or data URL, or `{"image_url": "data:..."}`. Remote `http(s)` URLs are rejected |
+
+Mapping notes:
+
+- `fps` comes from `sd_cpp_extra_args`, then the server default, then `16`.
+  Models with a fixed FPS (Wan 2.2 S2V, MiniMax-H3) override it in the core, so
+  the final length can differ from `seconds`. The completed video object
+  reports the actual length.
+- The core aligns `video_frames` to the model, as described in
+  [Frame Count Semantics](#frame-count-semantics).
+- Fields embedded through `sd_cpp_extra_args` override the mapped OpenAI fields.
+  Use them for `negative_prompt`, `sample_params`, `output_format`, `end_image`,
+  catalog `model` selection, or an explicit `video_frames`. An explicit
+  `video_frames` takes precedence over `seconds`.
+- The output container is `webm` by default (`webp` and `avi` are available via
+  `output_format`). `mp4` is not produced.
+
+#### Video object
+
+Returned by `POST /v1/videos`, `GET /v1/videos/{video_id}` and in
+`GET /v1/videos` lists.
+
+```json
+{
+  "id": "job_19cbd3a1f20_00000003",
+  "object": "video",
+  "model": "sd-cpp-local",
+  "status": "completed",
+  "progress": 100,
+  "created_at": 1775401200,
+  "completed_at": 1775401215,
+  "expires_at": 1775401815,
+  "size": "832x480",
+  "seconds": "2.06",
+  "quality": "standard",
+  "remixed_from_video_id": null,
+  "output_format": "webm",
+  "error": null
+}
+```
+
+| Field | Notes |
+| --- | --- |
+| `status` | `queued`, `in_progress`, `completed` or `failed`. Cancelled jobs report `failed` with error code `cancelled` |
+| `progress` | `0`-`100`, from the current generation stage while `in_progress` |
+| `created_at`, `completed_at`, `expires_at` | Unix seconds. `expires_at` is when the finished job and its content are purged |
+| `seconds` | Requested length until completion, then `frame_count / fps` of the encoded video |
+| `output_format` | Container of `/content`. Not part of the OpenAI object |
+| `error` | `{code, message}` when `failed` |
+
+#### `GET /v1/videos`
+
+Lists videos created through `POST /v1/videos`. Jobs submitted to
+`/sdcpp/v1/vid_gen` are not listed.
+
+Query parameters: `limit` (1-100, default 20), `order` (`desc` default, or
+`asc`, by creation time), `after` (video id cursor).
+
+Response: `{"object": "list", "data": [...], "first_id", "last_id", "has_more"}`.
+
+#### `GET /v1/videos/{video_id}`
+
+Returns the video object. Unknown ids return `404` with code `video_not_found`.
+Purged ids return `404` with code `video_expired`.
+
+#### `GET /v1/videos/{video_id}/content`
+
+Returns the encoded video file as raw bytes, with the container's media type
+(`video/webm`, `image/webp` or `video/x-msvideo`) and a `Content-Disposition`
+file name.
+
+- `variant=video` is the only supported variant. `thumbnail` and `spritesheet`
+  return `400`.
+- A video that is not `completed` returns `400` with code `video_not_ready`.
+
+#### `DELETE /v1/videos/{video_id}`
+
+Cancels the job if it is queued or running, then removes it.
+
+Response: `{"id": "...", "object": "video.deleted", "deleted": true}`.
+
+#### Errors
+
+Video endpoints return OpenAI-style errors:
+
+```json
+{
+  "error": {
+    "message": "size must be WIDTHxHEIGHT, for example 832x480",
+    "type": "invalid_request_error",
+    "param": "size",
+    "code": null
+  }
+}
+```
+
+#### Example
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:1234/v1", api_key="sk-local")
+video = client.videos.create_and_poll(
+    model="sd-cpp-local",
+    prompt="a cat walking through a rainy alley",
+    seconds="2",
+    size="832x480",
+)
+if video.status == "completed":
+    client.videos.download_content(video.id).write_to_file("cat.webm")
+```
+
 ### Output Options
 
 `OpenAI API` supports response serialization controls such as:
@@ -521,8 +656,11 @@ Response fields:
 
 ### Notes
 
-- `OpenAI API` is synchronous from the HTTP client's perspective.
-- Native async job polling is not exposed through this family.
+- Image endpoints are synchronous from the HTTP client's perspective.
+- Video endpoints are asynchronous: create, poll `GET /v1/videos/{video_id}`,
+  then download `/content`.
+- Native async job polling routes (`/sdcpp/v1/jobs/...`) are not part of this
+  family.
 - Prompt-embedded `<lora:...>` tags are intentionally unsupported.
 
 ## Stable Diffusion WebUI API

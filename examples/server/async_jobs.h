@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -72,6 +73,9 @@ struct AsyncGenerationJob {
     int preview_pass          = 0;
     int preview_step          = 0;
     int preview_total_steps   = 0;
+    // Set once before the job is queued and never mutated afterwards, so the
+    // OpenAI routes can read it while the worker re-parses vid_gen params.
+    json openai_video;
 };
 
 struct AsyncJobManager {
@@ -99,6 +103,15 @@ std::string make_async_job_id(AsyncJobManager& manager);
 bool cancel_queued_job(AsyncJobManager& manager, AsyncGenerationJob& job);
 json make_async_job_json(const AsyncJobManager& manager, const AsyncGenerationJob& job);
 bool parse_native_job_request(const json& body, ServerRuntime& runtime, AsyncGenerationJob& job, std::string& error_message);
+using GenerationJobHook = std::function<void(AsyncGenerationJob&)>;
+// Returns the queued job, or nullptr with error_status and error_body set.
+// prepare_job runs after the request is parsed and before the job is visible to the worker.
+std::shared_ptr<AsyncGenerationJob> enqueue_generation_job(ServerRuntime& runtime,
+                                                           json body,
+                                                           SDMode mode,
+                                                           int& error_status,
+                                                           json& error_body,
+                                                           const GenerationJobHook& prepare_job = nullptr);
 bool execute_img_gen_job(ServerRuntime& runtime,
                          AsyncGenerationJob& job,
                          std::vector<std::string>& output_images,

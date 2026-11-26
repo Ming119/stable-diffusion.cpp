@@ -445,6 +445,69 @@ bool parse_native_job_request(const json& body, ServerRuntime& runtime, AsyncGen
                                             : parse_img_gen_request(body, runtime, job.img_gen, error_message);
 }
 
+std::shared_ptr<AsyncGenerationJob> enqueue_generation_job(ServerRuntime& runtime,
+                                                           json body,
+                                                           SDMode mode,
+                                                           int& error_status,
+                                                           json& error_body,
+                                                           const GenerationJobHook& prepare_job) {
+    auto fail = [&](int status, json error) -> std::shared_ptr<AsyncGenerationJob> {
+        error_status = status;
+        error_body   = std::move(error);
+        return nullptr;
+    };
+
+    auto job                      = std::make_shared<AsyncGenerationJob>();
+    job->kind                     = mode == VID_GEN ? AsyncJobKind::VidGen : AsyncJobKind::ImgGen;
+    ServerRuntime request_runtime = runtime;
+    std::shared_lock<std::shared_mutex> model_lock(runtime.models->model_mutex, std::defer_lock);
+    if (auto model = body.find("model"); model != body.end()) {
+        try {
+            job->model = std::make_unique<ServerModelSelection>(resolve_model_selection(runtime, *model, mode));
+        } catch (const std::exception& error) {
+            return fail(400, {{"error", error.what()}, {"code", "invalid_model_config"}});
+        }
+        body.erase(model);
+        request_runtime.ctx_params         = &job->model->context;
+        request_runtime.default_gen_params = &job->model->defaults;
+    } else {
+        model_lock.lock();
+        if (!has_current_model(runtime)) {
+            return fail(503, {{"error", "No current model is configured"}, {"code", "model_not_loaded"}});
+        }
+        if (!runtime_supports_generation_mode(runtime, mode)) {
+            return fail(400, {{"error", unsupported_generation_mode_error(mode)}});
+        }
+    }
+
+    std::string error_message;
+    if (!parse_native_job_request(body, request_runtime, *job, error_message)) {
+        return fail(400, {{"error", error_message}});
+    }
+    if (prepare_job) {
+        prepare_job(*job);
+    }
+    if (model_lock.owns_lock()) {
+        job->model_revision = runtime.models->revision;
+        job->request_body   = std::move(body);
+        model_lock.unlock();
+    }
+
+    auto& manager = *runtime.async_job_manager;
+    {
+        std::lock_guard<std::mutex> lock(manager.mutex);
+        purge_expired_jobs(manager);
+        if (count_pending_jobs(manager) >= manager.max_pending_jobs) {
+            return fail(429, {{"error", "job queue is full"}});
+        }
+        job->id               = make_async_job_id(manager);
+        manager.jobs[job->id] = job;
+        manager.queue.push_back(job->id);
+    }
+    manager.cv.notify_one();
+    return job;
+}
+
 static void submit_generation_job(ServerRuntime& runtime, const httplib::Request& req, httplib::Response& res, SDMode mode) {
     try {
         if (req.body.empty()) {
@@ -459,61 +522,14 @@ static void submit_generation_job(ServerRuntime& runtime, const httplib::Request
             return;
         }
 
-        auto job                      = std::make_shared<AsyncGenerationJob>();
-        job->kind                     = mode == VID_GEN ? AsyncJobKind::VidGen : AsyncJobKind::ImgGen;
-        ServerRuntime request_runtime = runtime;
-        std::shared_lock<std::shared_mutex> model_lock(runtime.models->model_mutex, std::defer_lock);
-        if (auto model = body.find("model"); model != body.end()) {
-            try {
-                job->model = std::make_unique<ServerModelSelection>(resolve_model_selection(runtime, *model, mode));
-            } catch (const std::exception& error) {
-                res.status = 400;
-                res.set_content(json({{"error", error.what()}, {"code", "invalid_model_config"}}).dump(), "application/json");
-                return;
-            }
-            body.erase(model);
-            request_runtime.ctx_params         = &job->model->context;
-            request_runtime.default_gen_params = &job->model->defaults;
-        } else {
-            model_lock.lock();
-            if (!has_current_model(runtime)) {
-                res.status = 503;
-                res.set_content(R"({"error":"No current model is configured","code":"model_not_loaded"})", "application/json");
-                return;
-            }
-            if (!runtime_supports_generation_mode(runtime, mode)) {
-                res.status = 400;
-                res.set_content(json({{"error", unsupported_generation_mode_error(mode)}}).dump(), "application/json");
-                return;
-            }
-        }
-
-        std::string error_message;
-        if (!parse_native_job_request(body, request_runtime, *job, error_message)) {
-            res.status = 400;
-            res.set_content(json({{"error", error_message}}).dump(), "application/json");
+        int error_status = 500;
+        json error_body;
+        auto job = enqueue_generation_job(runtime, std::move(body), mode, error_status, error_body);
+        if (!job) {
+            res.status = error_status;
+            res.set_content(error_body.dump(), "application/json");
             return;
         }
-        if (model_lock.owns_lock()) {
-            job->model_revision = runtime.models->revision;
-            job->request_body   = std::move(body);
-            model_lock.unlock();
-        }
-
-        auto& manager = *runtime.async_job_manager;
-        {
-            std::lock_guard<std::mutex> lock(manager.mutex);
-            purge_expired_jobs(manager);
-            if (count_pending_jobs(manager) >= manager.max_pending_jobs) {
-                res.status = 429;
-                res.set_content(R"({"error":"job queue is full"})", "application/json");
-                return;
-            }
-            job->id               = make_async_job_id(manager);
-            manager.jobs[job->id] = job;
-            manager.queue.push_back(job->id);
-        }
-        manager.cv.notify_one();
 
         json out;
         out["id"]       = job->id;

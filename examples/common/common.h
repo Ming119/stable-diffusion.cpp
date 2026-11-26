@@ -115,6 +115,7 @@ struct ArgOptions {
 
 void add_log_options(ArgOptions& options, sd_log_level_t& level);
 bool parse_options(int argc, const char** argv, const std::vector<ArgOptions>& options_list);
+std::vector<uint8_t> decode_base64_bytes(const std::string& encoded_string);
 bool decode_base64_image(const std::string& encoded_input,
                          int target_channels,
                          int expected_width,

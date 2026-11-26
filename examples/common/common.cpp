@@ -1629,7 +1629,7 @@ static bool is_base64(unsigned char c) {
     return std::isalnum(c) || c == '+' || c == '/';
 }
 
-static std::vector<uint8_t> decode_base64_bytes(const std::string& encoded_string) {
+std::vector<uint8_t> decode_base64_bytes(const std::string& encoded_string) {
     int in_len = static_cast<int>(encoded_string.size());
     int i      = 0;
     int j      = 0;
