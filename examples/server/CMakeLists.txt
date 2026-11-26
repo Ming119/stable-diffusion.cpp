@@ -73,6 +73,7 @@ add_executable(${TARGET}
     model_catalog.cpp
     routes_models.cpp
     async_jobs.cpp
+    ffmpeg_video.cpp
     routes_index.cpp
     routes_openai.cpp
     routes_sdapi.cpp

@@ -15,6 +15,7 @@
 #include "common/log.h"
 #include "common/media_io.h"
 #include "common/resource_owners.hpp"
+#include "ffmpeg_video.h"
 #include "model_catalog.h"
 
 class JobCancellationMonitor {
@@ -505,16 +506,28 @@ bool execute_vid_gen_job(ServerRuntime& runtime,
     }
 
     update_job_progress(job, "encoding", "video");
-    std::vector<uint8_t> video_bytes = create_video_from_sd_images_to_vector(job.vid_gen.output_format,
-                                                                             results.data(),
-                                                                             num_results,
-                                                                             output_fps,
-                                                                             job.vid_gen.output_compression,
-                                                                             generated_audio,
-                                                                             str_params);
+    std::vector<uint8_t> video_bytes;
+    if (job.vid_gen.output_format == "mp4") {
+        video_bytes = encode_mp4_with_ffmpeg(video_ffmpeg_path(),
+                                             results.data(),
+                                             num_results,
+                                             output_fps,
+                                             job.vid_gen.output_compression,
+                                             generated_audio,
+                                             error_message);
+    } else {
+        video_bytes = create_video_from_sd_images_to_vector(job.vid_gen.output_format,
+                                                            results.data(),
+                                                            num_results,
+                                                            output_fps,
+                                                            job.vid_gen.output_compression,
+                                                            generated_audio,
+                                                            str_params);
+    }
     free_sd_audio(generated_audio);
     if (video_bytes.empty()) {
-        error_message = "failed to encode generated video container";
+        if (error_message.empty())
+            error_message = "failed to encode generated video container";
         return false;
     }
 

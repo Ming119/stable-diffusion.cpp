@@ -14,6 +14,7 @@
 
 #include "common/common.h"
 #include "common/log.h"
+#include "ffmpeg_video.h"
 #include "model_catalog.h"
 
 #include <map>
@@ -138,6 +139,16 @@ std::vector<std::string> supported_img_output_formats(bool allow_webp) {
     return formats;
 }
 
+static std::string g_video_ffmpeg_path;
+
+void set_video_ffmpeg_path(const std::string& path) {
+    g_video_ffmpeg_path = path;
+}
+
+const std::string& video_ffmpeg_path() {
+    return g_video_ffmpeg_path;
+}
+
 std::vector<std::string> supported_vid_output_formats() {
     std::vector<std::string> formats;
 #ifdef SD_USE_WEBM
@@ -147,6 +158,9 @@ std::vector<std::string> supported_vid_output_formats() {
     formats.push_back("webp");
 #endif
     formats.push_back("avi");
+    if (!g_video_ffmpeg_path.empty()) {
+        formats.push_back("mp4");
+    }
     return formats;
 }
 
@@ -220,6 +234,15 @@ bool assign_output_options(VidGenJobRequest& request,
 #endif
     }
 
+    if (request.output_format == "mp4") {
+        if (!g_video_ffmpeg_path.empty()) {
+            return true;
+        }
+        error_message = "output_format mp4 requires the server to be started with --ffmpeg; " +
+                        valid_vid_output_formats_message();
+        return false;
+    }
+
     error_message = valid_vid_output_formats_message();
     return false;
 }
@@ -227,6 +250,9 @@ bool assign_output_options(VidGenJobRequest& request,
 std::string video_mime_type(const std::string& output_format) {
     if (output_format == "webm") {
         return "video/webm";
+    }
+    if (output_format == "mp4") {
+        return "video/mp4";
     }
     if (output_format == "webp") {
         return "image/webp";
@@ -304,6 +330,7 @@ ArgOptions SDSvrParams::get_options() {
         {"-l", "--listen-ip", "server listen ip (default: 127.0.0.1)", 0, &listen_ip},
         {"", "--serve-html-path", "path to HTML file to serve at root (optional)", 0, &serve_html_path},
         {"", "--dgl-dir", "Web UI script directory (default: dgl)", 0, &dgl_dir},
+        {"", "--ffmpeg", "ffmpeg executable (name on PATH or full path) used to encode mp4 video output; mp4 is unavailable when unset", 0, &ffmpeg_path},
     };
 
     options.int_options = {
@@ -380,6 +407,13 @@ bool SDSvrParams::validate() {
         LOG_ERROR("--dgl-dir requires a directory path");
         return false;
     }
+    if (!ffmpeg_path.empty()) {
+        std::string error_message;
+        if (!probe_ffmpeg(ffmpeg_path, error_message)) {
+            LOG_ERROR("error: --ffmpeg is not usable: %s", error_message.c_str());
+            return false;
+        }
+    }
     return true;
 }
 
@@ -399,6 +433,7 @@ std::string SDSvrParams::to_string() const {
         << "  weight_residency_ttl: " << weight_residency_ttl << ",\n"
         << "  serve_html_path: \"" << serve_html_path << "\",\n"
         << "  dgl_dir: \"" << dgl_dir << "\",\n"
+        << "  ffmpeg_path: \"" << ffmpeg_path << "\",\n"
         << "  api_keys: " << api_keys.size() << ",\n"
         << "  cors_origins: " << cors_origins.size() << ",\n"
         << "  media_view: " << std::boolalpha << media_view << ",\n"

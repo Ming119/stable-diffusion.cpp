@@ -462,6 +462,7 @@ configured defaults.
 | `--no-media-view` | Off | Disable the media view endpoint |
 | `--max-pending-jobs <count>` | `64` | Maximum async jobs queued or generating |
 | `--completed-ttl-seconds <seconds>` | `600` | Retention time for completed async jobs |
+| `--ffmpeg <path>` | none | `ffmpeg` executable (name on `PATH` or full path) used for `mp4` video output. Must include `libx264`. The server checks it at startup. Without it `mp4` is unavailable |
 
 ### Access
 

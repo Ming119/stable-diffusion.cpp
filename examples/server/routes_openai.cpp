@@ -394,6 +394,10 @@ static bool build_openai_video_request(const httplib::Request& req,
         }
         body.update(extra_args);
     }
+    // OpenAI clients expect MP4 from /content; fall back to the native default otherwise.
+    if (!body.contains("output_format") && !video_ffmpeg_path().empty()) {
+        body["output_format"] = "mp4";
+    }
 
     if (!body.contains("video_frames")) {
         double seconds = k_openai_default_video_seconds;

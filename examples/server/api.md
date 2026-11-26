@@ -549,8 +549,10 @@ Mapping notes:
   Use them for `negative_prompt`, `sample_params`, `output_format`, `end_image`,
   catalog `model` selection, or an explicit `video_frames`. An explicit
   `video_frames` takes precedence over `seconds`.
-- The output container is `webm` by default (`webp` and `avi` are available via
-  `output_format`). `mp4` is not produced.
+- The output container is `mp4` when the server runs with `--ffmpeg`, matching
+  what OpenAI clients expect from `/content`. Without `--ffmpeg` it is `webm`.
+  `output_format` in `sd_cpp_extra_args` selects any other supported container
+  (see the `vid_gen` output formats).
 
 #### Video object
 
@@ -571,7 +573,7 @@ Returned by `POST /v1/videos`, `GET /v1/videos/{video_id}` and in
   "seconds": "2.06",
   "quality": "standard",
   "remixed_from_video_id": null,
-  "output_format": "webm",
+  "output_format": "mp4",
   "error": null
 }
 ```
@@ -603,8 +605,8 @@ Purged ids return `404` with code `video_expired`.
 #### `GET /v1/videos/{video_id}/content`
 
 Returns the encoded video file as raw bytes, with the container's media type
-(`video/webm`, `image/webp` or `video/x-msvideo`) and a `Content-Disposition`
-file name.
+(`video/mp4`, `video/webm`, `image/webp` or `video/x-msvideo`) and a
+`Content-Disposition` file name.
 
 - `variant=video` is the only supported variant. `thumbnail` and `spritesheet`
   return `400`.
@@ -633,6 +635,9 @@ Video endpoints return OpenAI-style errors:
 
 #### Example
 
+Start the server with `--ffmpeg ffmpeg` (or a full path to the executable) so
+`/content` returns MP4.
+
 ```python
 from openai import OpenAI
 
@@ -644,7 +649,7 @@ video = client.videos.create_and_poll(
     size="832x480",
 )
 if video.status == "completed":
-    client.videos.download_content(video.id).write_to_file("cat.webm")
+    client.videos.download_content(video.id).write_to_file("cat.mp4")
 ```
 
 ### Output Options
@@ -1817,6 +1822,7 @@ Allowed `output_format` values:
 - `webm`
 - `webp`
 - `avi`
+- `mp4` (only when the server runs with `--ffmpeg`)
 
 Output format behavior:
 
@@ -1824,6 +1830,11 @@ Output format behavior:
 - `webp` means animated WebP
 - `avi` means MJPG AVI
 - `webm` requires the server to be built with WebM support; otherwise the request returns `400`
+- `mp4` means H.264 (`yuv420p`) with AAC audio when the model produces audio.
+  The server encodes it by running the external `ffmpeg` given by `--ffmpeg`,
+  which must include `libx264`. `output_compression` maps to CRF (100 -> 18,
+  0 -> 35). Odd dimensions are padded by one pixel. Generation metadata is not
+  embedded. Without `--ffmpeg` the request returns `400`.
 
 ### Result Payload
 
@@ -1844,6 +1855,7 @@ Expected MIME types:
 | `webm` | `video/webm` |
 | `webp` | `image/webp` |
 | `avi` | `video/x-msvideo` |
+| `mp4` | `video/mp4` |
 
 ### Optional Field Handling
 

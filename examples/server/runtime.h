@@ -28,6 +28,7 @@ struct SDSvrParams {
     int weight_residency_ttl  = -1;
     std::string serve_html_path;
     std::string dgl_dir = "dgl";
+    std::string ffmpeg_path;
     bool media_view = true;
     std::vector<std::string> model_dirs;
     std::vector<std::string> api_keys;
@@ -148,6 +149,9 @@ bool assign_output_options(VidGenJobRequest& request,
                            int output_compression,
                            std::string& error_message);
 std::string video_mime_type(const std::string& output_format);
+// Set once at startup from --ffmpeg; an empty path disables mp4 output.
+void set_video_ffmpeg_path(const std::string& path);
+const std::string& video_ffmpeg_path();
 bool runtime_supports_generation_mode(const ServerRuntime& runtime, SDMode mode);
 bool has_current_model(const ServerRuntime& runtime);
 void configure_server_file_access(ServerModels& models, const SDSvrParams& params, const SDContextParams& config);

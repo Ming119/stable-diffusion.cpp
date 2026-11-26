@@ -83,6 +83,7 @@ int main(int argc, const char** argv) {
 
     sd_set_log_callback(sd_log_cb, (void*)&svr_params);
     parse_args(argc, argv, svr_params, ctx_params, default_gen_params);
+    set_video_ffmpeg_path(svr_params.ffmpeg_path);
 
     LOG_VERBOSE("version: %s", version_string().c_str());
     LOG_VERBOSE("%s", sd_get_system_info());
